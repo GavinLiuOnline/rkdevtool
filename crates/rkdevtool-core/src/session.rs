@@ -7,6 +7,15 @@ use rockfile::boot::{RkBootEntry, RkBootHeader, RkBootHeaderEntry};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
+/// The vendored rockusb build does not expose the USB3 flag as a method, so the
+/// documented capability bit (second byte, 0x10) is checked directly.
+fn capability_switch_usb3(capability: &rockusb::protocol::Capability) -> bool {
+    capability
+        .inner()
+        .get(1)
+        .is_some_and(|byte| byte & 0x10 != 0)
+}
+
 const SECTOR: usize = 512;
 const CHUNK: usize = 128 * SECTOR;
 const HASH_CHUNK: usize = 1024 * 1024;
@@ -241,7 +250,7 @@ impl<D: DeviceIo> DeviceSession<D> {
                 reconnect_tag: None,
             });
         }
-        if !self.device.capability().await?.switch_usb3() {
+        if !capability_switch_usb3(&self.device.capability().await?) {
             return Err(Error::new(
                 ErrorCode::Unsupported,
                 "This device does not support switching to USB3",

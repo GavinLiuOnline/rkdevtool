@@ -142,6 +142,9 @@ operation outcome at a safe transfer boundary.
 | `write-image`       | `wl`        | Write one image                |
 | `upgrade`           | `uf`        | Upgrade an RKFW/RKAF package   |
 | `download-image`    | `di`        | Write configured image rows    |
+| `loader`            | `lr`        | Collect and list Loader files  |
+| `image`             | `img`       | Collect and list disk images   |
+| `backup`            | `bk`        | Back up the whole storage      |
 | `erase-sectors`     | `el`        | Erase an explicit sector range |
 | `erase-flash`       | `ef`        | Erase whole storage            |
 | `erase`             | `e`         | Erase a named partition        |
@@ -190,6 +193,37 @@ falling back to an external program.
 Download configuration mirrors the desktop form. Row addresses are hexadecimal,
 matching the desktop address fields, and empty storage inherits the Loader row's
 storage or the storage selected when the operation starts.
+
+### Loader and image collection
+
+`loader add` and `image add` store a copy of a file (hard-linked when the
+filesystem allows it) and record its size, SHA-256, board and version. Entries
+live in the user data directory — `~/.local/share/rkdevtool/library` on Linux,
+`~/Library/Application Support/rkdevtool/library` on macOS — unless
+`--library-dir` is given. Afterwards `download-boot` and `write-image` accept the
+collected name, that name without its extension, or a SHA-256 prefix instead of a
+path, so flashing no longer depends on where the download happened to land.
+
+```sh
+rkdevtool-cli loader add ./rk3399_loader_v1.30.130.bin --board rk3399
+rkdevtool-cli image add ./Armbian_leez.img --board leez-p710 --version 25.8
+rkdevtool-cli lr ls
+rkdevtool-cli --device DEVICE_ID db rk3399_loader_v1.30.130
+rkdevtool-cli --device DEVICE_ID wl Armbian_leez --partition boot --verify
+rkdevtool-cli image rm Armbian_leez.img
+```
+
+`backup` exports every sector of the selected storage, prints the file path, byte
+count and SHA-256, and refuses to overwrite an existing file. Without a path it
+writes `<library>/backups/<chip>-<storage>-<timestamp>.img`, creating the
+directory when needed. The board must already run a Loader (`download-boot`), the
+same requirement as a manual `rl` export. `--dry-run` reports the destination and
+device geometry without touching flash.
+
+```sh
+rkdevtool-cli --device DEVICE_ID bk ./backups/
+rkdevtool-cli --device DEVICE_ID bk --dry-run --json
+```
 
 ```json
 {

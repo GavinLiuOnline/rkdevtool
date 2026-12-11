@@ -7,8 +7,8 @@ use clap::builder::styling::{AnsiColor, Styles};
 use clap::builder::StyledStr;
 use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use rkdevtool_native::{
-    DeviceDescriptor, DeviceQuery, ImageRow, NativeError, NativeService, OperationRequest,
-    TaskEvent, TaskSnapshot, TaskState,
+    hash_file, DeviceDescriptor, DeviceQuery, ImageRow, Library, NativeError, NativeService,
+    OperationRequest, TaskEvent, TaskSnapshot, TaskState, IMAGE_KIND, LOADER_KIND,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -40,6 +40,9 @@ struct Cli {
     /// Native service cache directory; firmware data is streamed from the input.
     #[arg(long, global = true, value_name = "PATH")]
     cache_dir: Option<PathBuf>,
+    /// Collected Loader and image library; defaults to the user data directory.
+    #[arg(long, global = true, value_name = "PATH")]
+    library_dir: Option<PathBuf>,
     /// Write a single structured final result to stdout.
     #[arg(long, global = true)]
     json: bool,
@@ -135,6 +138,24 @@ enum Command {
         #[arg(long)]
         verify: bool,
     },
+    /// Collect Loader files on this host and reuse them by name.
+    #[command(visible_alias = "lr")]
+    Loader {
+        #[command(subcommand)]
+        command: LibraryCommand,
+    },
+    /// Collect disk images on this host and reuse them by name.
+    #[command(visible_alias = "img")]
+    Image {
+        #[command(subcommand)]
+        command: LibraryCommand,
+    },
+    /// Back up the whole selected storage into a local image file.
+    #[command(visible_alias = "bk")]
+    Backup {
+        /// Destination file; defaults to <library>/backups/<chip>-<stamp>.img.
+        path: Option<PathBuf>,
+    },
     /// Erase a sector range (512-byte sectors); requires --yes.
     #[command(visible_alias = "el")]
     EraseSectors {
@@ -182,6 +203,32 @@ enum Command {
     /// Extract a local firmware package without accessing USB.
     #[command(visible_alias = "xf")]
     ExtractFirmware { path: PathBuf, output: PathBuf },
+}
+
+/// Import, list and delete entries of one collected kind.
+#[derive(Debug, Subcommand)]
+enum LibraryCommand {
+    /// Import a file, hashing it and storing a copy in the collection.
+    Add {
+        path: PathBuf,
+        /// Stored name; defaults to the file name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Board or SoC the entry is known to work with.
+        #[arg(long)]
+        board: Option<String>,
+        /// Firmware or image version label.
+        #[arg(long)]
+        version: Option<String>,
+        /// Replace an existing entry with the same name.
+        #[arg(long)]
+        force: bool,
+    },
+    /// List collected entries with their hashes and availability.
+    #[command(visible_alias = "ls")]
+    List,
+    /// Delete an entry and its stored file.
+    Rm { name: String },
 }
 
 /// Keep aliases beside command names while leaving clap's parser and usages canonical.
@@ -243,6 +290,9 @@ impl Command {
             Self::WriteImage { .. } => "write-image",
             Self::Upgrade { .. } => "upgrade",
             Self::DownloadImage { .. } => "download-image",
+            Self::Loader { .. } => "loader",
+            Self::Image { .. } => "image",
+            Self::Backup { .. } => "backup",
             Self::EraseSectors { .. } => "erase-sectors",
             Self::EraseFlash => "erase-flash",
             Self::Erase { .. } => "erase",
@@ -308,6 +358,77 @@ fn input_file(path: &Path) -> Result<(), NativeError> {
     Ok(())
 }
 
+/// Collected entries live in the user data directory so clearing caches never
+/// deletes a Loader or a disk image.
+fn library_root(cli: &Cli) -> PathBuf {
+    if let Some(directory) = &cli.library_dir {
+        return directory.clone();
+    }
+    if let Some(directory) = dirs::data_dir() {
+        return directory.join("rkdevtool").join("library");
+    }
+    cli.cache_dir
+        .clone()
+        .or_else(|| dirs::cache_dir().map(|path| path.join("rkdevtool")))
+        .unwrap_or_else(|| PathBuf::from(".rkdevtool"))
+        .join("library")
+}
+
+/// A bare name that is not a file on disk selects a collected entry, so
+/// `db rk3399_loader.bin` and `wl p710.img` work from any directory.
+fn resolve_input(cli: &Cli, path: &Path, kinds: &[&str]) -> Result<PathBuf, NativeError> {
+    if path.exists() {
+        return Ok(path.to_path_buf());
+    }
+    let Some(reference) = path.to_str() else {
+        return Ok(path.to_path_buf());
+    };
+    if reference.is_empty() || reference.contains(['/', '\\']) {
+        return Ok(path.to_path_buf());
+    }
+    Ok(Library::new(library_root(cli))
+        .resolve(kinds, reference)?
+        .unwrap_or_else(|| path.to_path_buf()))
+}
+
+fn stamp() -> String {
+    chrono::Local::now().format("%Y%m%d-%H%M%S").to_string()
+}
+
+/// Keep backup file names readable: ASCII chip bytes when present, else hex.
+fn chip_name(info: &Value) -> String {
+    let bytes: Vec<u8> = info
+        .get("chip")
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_u64)
+                .map(|byte| byte as u8)
+                .collect()
+        })
+        .unwrap_or_default();
+    let text: String = bytes
+        .iter()
+        .filter(|byte| byte.is_ascii_graphic())
+        .map(|byte| *byte as char)
+        .collect();
+    let raw: String = if text.is_empty() {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    } else {
+        text
+    };
+    let cleaned: String = raw
+        .chars()
+        .filter(|value| value.is_ascii_alphanumeric() || *value == '-' || *value == '_')
+        .collect();
+    if cleaned.is_empty() {
+        "device".into()
+    } else {
+        cleaned
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct DownloadConfig {
     rows: Vec<ImageRow>,
@@ -329,11 +450,13 @@ fn preflight(cli: &Cli) -> Result<Option<DownloadConfig>, NativeError> {
         ));
     }
     match &cli.command {
-        Command::DownloadBoot { path }
-        | Command::WriteImage { path, .. }
-        | Command::Upgrade { path, .. }
-        | Command::FirmwareInfo { path }
-        | Command::ExtractFirmware { path, .. } => input_file(path)?,
+        Command::DownloadBoot { path } => input_file(&resolve_input(cli, path, &[LOADER_KIND])?)?,
+        Command::WriteImage { path, .. } | Command::Upgrade { path, .. } => {
+            input_file(&resolve_input(cli, path, &[IMAGE_KIND])?)?
+        }
+        Command::FirmwareInfo { path } | Command::ExtractFirmware { path, .. } => {
+            input_file(path)?
+        }
         Command::DownloadImage { config, .. } => {
             input_file(config)?;
             let mut parsed: DownloadConfig =
@@ -344,6 +467,7 @@ fn preflight(cli: &Cli) -> Result<Option<DownloadConfig>, NativeError> {
             // the JSON file's directory rather than the caller's working dir.
             let parent = config.parent().unwrap_or_else(|| Path::new("."));
             for row in &mut parsed.rows {
+                row.path = resolve_input(cli, &row.path, &[IMAGE_KIND])?;
                 if row.path.is_relative() {
                     row.path = parent.join(&row.path);
                 }
@@ -461,7 +585,7 @@ fn request(
         },
         Command::DownloadBoot { path } => OperationRequest::DownloadLoader {
             device_id,
-            path: path.clone(),
+            path: resolve_input(cli, path, &[LOADER_KIND])?,
         },
         Command::WriteImage {
             path,
@@ -472,7 +596,7 @@ fn request(
             verify,
         } => OperationRequest::WriteImage {
             device_id,
-            path: path.clone(),
+            path: resolve_input(cli, path, &[IMAGE_KIND])?,
             partition: partition.clone(),
             address: *address,
             storage: storage.clone(),
@@ -485,7 +609,7 @@ fn request(
             verify,
         } => OperationRequest::Upgrade {
             device_id,
-            path: path.clone(),
+            path: resolve_input(cli, path, &[IMAGE_KIND])?,
             no_reboot: *no_reboot,
             verify: *verify,
         },
@@ -634,6 +758,16 @@ async fn execute(cli: &Cli) -> Result<Value, NativeError> {
     if let Command::Adb { command } = &cli.command {
         return adb::execute(cli, command).await;
     }
+    let library = Library::new(library_root(cli));
+    match &cli.command {
+        Command::Loader { command } => {
+            return library_command(cli, &library, LOADER_KIND, command).await
+        }
+        Command::Image { command } => {
+            return library_command(cli, &library, IMAGE_KIND, command).await
+        }
+        _ => {}
+    }
     let config = preflight(cli)?;
     let cache = cli
         .cache_dir
@@ -657,7 +791,161 @@ async fn execute(cli: &Cli) -> Result<Value, NativeError> {
         return serde_json::to_value(devices).map_err(|e| NativeError::invalid(e.to_string()));
     }
     let id = select_device(cli.device.as_deref(), &devices)?;
+    if let Command::Backup { path } = &cli.command {
+        return backup(cli, &library, &service, &id, path.as_deref()).await;
+    }
     let request = request(cli, id, config)?;
+    run_task(cli, &service, request).await
+}
+
+async fn library_command(
+    cli: &Cli,
+    library: &Library,
+    kind: &str,
+    command: &LibraryCommand,
+) -> Result<Value, NativeError> {
+    match command {
+        LibraryCommand::Add {
+            path,
+            name,
+            board,
+            version,
+            force,
+        } => {
+            if cli.dry_run {
+                let (name, destination, replace) =
+                    library.plan_add(kind, path, name.as_deref())?;
+                return Ok(json!({
+                    "dry_run": true,
+                    "kind": kind,
+                    "name": name,
+                    "source": path,
+                    "path": destination,
+                    "replace": replace,
+                }));
+            }
+            let entry = library
+                .add(
+                    kind,
+                    path,
+                    name.as_deref(),
+                    board.as_deref(),
+                    version.as_deref(),
+                    *force,
+                )
+                .await?;
+            Ok(json!({"added": entry}))
+        }
+        LibraryCommand::List => {
+            let entries: Vec<Value> = library
+                .entries(&[kind])?
+                .into_iter()
+                .map(|entry| {
+                    let present = entry.present();
+                    let mut value = serde_json::to_value(&entry)
+                        .map_err(|error| NativeError::invalid(error.to_string()))?;
+                    value["present"] = json!(present);
+                    Ok(value)
+                })
+                .collect::<Result<_, NativeError>>()?;
+            Ok(json!({
+                "kind": kind,
+                "root": library.kind_dir(kind),
+                "entries": entries,
+            }))
+        }
+        LibraryCommand::Rm { name } => {
+            if cli.dry_run {
+                let entry = library
+                    .lookup(&[kind], name)?
+                    .ok_or_else(|| {
+                        NativeError::new("not_found", format!("{kind} {name} is not collected"))
+                    })?;
+                return Ok(json!({"dry_run": true, "remove": entry}));
+            }
+            let entry = library.remove(kind, name).await?;
+            Ok(json!({"removed": entry}))
+        }
+    }
+}
+
+/// Full-storage backup with a metadata record next to the image, replacing the
+/// manual `rkdeveloptool rl 0 <sectors>` dance.
+async fn backup(
+    cli: &Cli,
+    library: &Library,
+    service: &NativeService,
+    device_id: &str,
+    path: Option<&Path>,
+) -> Result<Value, NativeError> {
+    let info = service
+        .run(OperationRequest::Query {
+            device_id: device_id.into(),
+            query: DeviceQuery::Info,
+        })
+        .await?;
+    let chip = chip_name(&info);
+    let storage = info["storage"]
+        .as_str()
+        .unwrap_or("storage")
+        .to_ascii_lowercase();
+    let name = format!("{chip}-{storage}-{}.img", stamp());
+    let target = match path {
+        Some(directory) if directory.is_dir() => directory.join(name),
+        Some(path) => path.to_path_buf(),
+        None => library.root().join("backups").join(name),
+    };
+    if target.is_dir() {
+        return Err(NativeError::invalid("Backup destination is a directory"));
+    }
+    if let Some(parent) = target.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|error| {
+            NativeError::new(
+                "io",
+                format!("Create backup directory {}: {error}", parent.display()),
+            )
+        })?;
+    }
+    let plan = json!({
+        "path": target,
+        "chip": info["chip"].clone(),
+        "storage": info["storage"].clone(),
+        "sectors": info["sectors"].clone(),
+        "flash_id": info["flash_id"].clone(),
+    });
+    if cli.dry_run {
+        return Ok(json!({"dry_run": true, "backup": plan}));
+    }
+    let exported = run_task(
+        cli,
+        service,
+        OperationRequest::Export {
+            device_id: device_id.into(),
+            path: target.clone(),
+            start: 0,
+            count: None,
+        },
+    )
+    .await?;
+    let size = fs::metadata(&target)?.len();
+    let sha256 = hash_file(&target).await?;
+    Ok(json!({
+        "path": target,
+        "size_bytes": size,
+        "sha256": sha256,
+        "chip": info["chip"].clone(),
+        "storage": info["storage"].clone(),
+        "sectors": info["sectors"].clone(),
+        "flash_id": info["flash_id"].clone(),
+        "exported": exported,
+    }))
+}
+
+async fn run_task(
+    cli: &Cli,
+    service: &NativeService,
+    request: OperationRequest,
+) -> Result<Value, NativeError> {
     if cli.dry_run {
         return serde_json::to_value(service.prepare(request).await?)
             .map_err(|e| NativeError::invalid(e.to_string()));
@@ -905,6 +1193,68 @@ mod tests {
             json!({"operation":"export_serial_log","device_id":"selected-board","path":"console.log"}),
         );
     }
+    #[tokio::test]
+    async fn collected_names_resolve_for_loader_and_image_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = Library::new(directory.path());
+        let loader = directory.path().join("rk3399_loader_v1.30.130.bin");
+        fs::write(&loader, [9u8; 1024]).unwrap();
+        let stored_loader = library
+            .add(LOADER_KIND, &loader, None, Some("rk3399"), None, false)
+            .await
+            .unwrap();
+        let image = directory.path().join("p710.img");
+        fs::write(&image, [4u8; 2048]).unwrap();
+        let stored_image = library
+            .add(IMAGE_KIND, &image, None, Some("rk3399"), Some("25.8"), false)
+            .await
+            .unwrap();
+        let root = directory.path().to_str().unwrap();
+        let boot = Cli::try_parse_from([
+            "rkdevtool-cli",
+            "--library-dir",
+            root,
+            "db",
+            "rk3399_loader_v1.30.130",
+        ])
+        .unwrap();
+        assert!(preflight(&boot).is_ok());
+        assert_eq!(
+            serde_json::to_value(request(&boot, "board".into(), None).unwrap()).unwrap(),
+            json!({"operation":"download_loader","device_id":"board","path":stored_loader.path}),
+        );
+        let write = Cli::try_parse_from([
+            "rkdevtool-cli",
+            "--library-dir",
+            root,
+            "wl",
+            "p710.img",
+            "--partition",
+            "boot",
+        ])
+        .unwrap();
+        assert!(preflight(&write).is_ok());
+        assert_eq!(
+            serde_json::to_value(request(&write, "board".into(), None).unwrap()).unwrap()["path"],
+            json!(stored_image.path),
+        );
+        let missing =
+            Cli::try_parse_from(["rkdevtool-cli", "--library-dir", root, "wl", "absent.img", "--partition", "boot"])
+                .unwrap();
+        assert!(preflight(&missing).is_err());
+    }
+
+    #[test]
+    fn backup_aliases_and_names_are_stable() {
+        let cli = Cli::try_parse_from(["rkdevtool-cli", "bk"]).unwrap();
+        assert_eq!(cli.command.name(), "backup");
+        assert!(matches!(cli.command, Command::Backup { path: None }));
+        assert_eq!(chip_name(&json!({"chip": [51, 51, 57, 57, 0, 0]})), "3399");
+        assert_eq!(chip_name(&json!({"chip": [1, 2, 255]})), "0102ff");
+        assert_eq!(chip_name(&json!({})), "device");
+        assert_eq!(chip_name(&json!({"chip": [b'/' as u64, b'*' as u64]})), "device");
+    }
+
     #[test]
     fn selection_never_guesses_between_boards() {
         let board = |id: &str| DeviceDescriptor {

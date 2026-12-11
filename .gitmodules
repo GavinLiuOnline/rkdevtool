@@ -1,3 +1,0 @@
-[submodule "src-tauri/vendor/rockchiprs"]
-	path = vendor/rockchiprs
-	url = https://github.com/hiifong/rockchiprs.git

@@ -3668,6 +3668,7 @@ dependencies = [
 name = "rkdevtool-cli"
 version = "0.17.0-beta3"
 dependencies = [
+ "chrono",
  "clap",
  "dirs",
  "rkdevtool-adb",
@@ -3829,7 +3830,6 @@ dependencies = [
  "nusb",
  "strum",
  "thiserror 2.0.21",
- "windows-sys 0.59.0",
 ]
 
 [[package]]

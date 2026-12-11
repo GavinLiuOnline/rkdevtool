@@ -254,6 +254,104 @@ fn adb_help_shows_nested_aliases_beside_commands() {
 }
 
 #[test]
+fn collected_files_are_listed_and_reused_without_usb() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("library");
+    let root = root.to_str().unwrap();
+    let loader = directory.path().join("rk3399_loader_v1.30.130.bin");
+    fs::write(&loader, [3u8; 2048]).unwrap();
+    let added = run(&[
+        "--library-dir",
+        root,
+        "loader",
+        "add",
+        loader.to_str().unwrap(),
+        "--board",
+        "rk3399",
+        "--json",
+    ]);
+    assert!(
+        added.status.success(),
+        "{}",
+        String::from_utf8_lossy(&added.stdout)
+    );
+    assert!(added.stderr.is_empty());
+    let value = json(&added);
+    assert_eq!(value["command"], "loader");
+    assert_eq!(value["data"]["added"]["kind"], "loader");
+    assert_eq!(value["data"]["added"]["board"], "rk3399");
+    assert_eq!(value["data"]["added"]["size"], 2048);
+    let sha256 = value["data"]["added"]["sha256"].as_str().unwrap().to_owned();
+    assert_eq!(sha256.len(), 64);
+    let listed = run(&["--library-dir", root, "lr", "ls", "--json"]);
+    assert!(listed.status.success());
+    let value = json(&listed);
+    assert_eq!(value["data"]["entries"][0]["present"], true);
+    assert_eq!(value["data"]["entries"][0]["sha256"], sha256);
+    assert!(Path::new(root)
+        .join("loaders/rk3399_loader_v1.30.130.bin")
+        .is_file());
+
+    let image = directory.path().join("p710.img");
+    fs::write(&image, [5u8; 4096]).unwrap();
+    let preview = run(&[
+        "--library-dir",
+        root,
+        "img",
+        "add",
+        image.to_str().unwrap(),
+        "--version",
+        "25.8",
+        "--dry-run",
+        "--json",
+    ]);
+    assert!(preview.status.success());
+    assert_eq!(json(&preview)["data"]["dry_run"], true);
+    assert!(!Path::new(root).join("images/p710.img").exists());
+    let added = run(&[
+        "--library-dir",
+        root,
+        "img",
+        "add",
+        image.to_str().unwrap(),
+        "--version",
+        "25.8",
+        "--json",
+    ]);
+    assert!(added.status.success());
+    assert_eq!(json(&added)["data"]["added"]["name"], "p710.img");
+    let duplicate = run(&[
+        "--library-dir",
+        root,
+        "img",
+        "add",
+        image.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(duplicate.status.code(), Some(1));
+    assert_eq!(json(&duplicate)["error"]["code"], "already_exists");
+
+    // A bare collected name passes input validation and reaches device selection.
+    let write = run(&[
+        "--library-dir",
+        root,
+        "wl",
+        "p710.img",
+        "--partition",
+        "boot",
+        "--json",
+    ]);
+    assert_eq!(write.status.code(), Some(1));
+    assert_eq!(json(&write)["error"]["code"], "device_not_found");
+    let removed = run(&["--library-dir", root, "img", "rm", "p710.img", "--json"]);
+    assert!(removed.status.success());
+    assert!(!Path::new(root).join("images/p710.img").exists());
+    assert!(image.is_file());
+    let repeat = run(&["--library-dir", root, "img", "rm", "p710.img", "--json"]);
+    assert_eq!(json(&repeat)["error"]["code"], "not_found");
+}
+
+#[test]
 fn adb_dry_run_validates_without_usb_or_output_files() {
     let directory = tempfile::tempdir().unwrap();
     let destination = directory.path().join("screen.png");
