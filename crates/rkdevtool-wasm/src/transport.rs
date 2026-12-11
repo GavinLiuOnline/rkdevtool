@@ -138,8 +138,7 @@ impl DeviceIo for WebUsbDevice {
             .ok_or_else(|| Error::transport("Invalid Maskrom descriptor response"))
     }
     async fn test_unit_ready(&mut self) -> Result<()> {
-        // rockusb 0.4.0 exposes no TEST UNIT READY; the open handle is readiness.
-        Ok(())
+        self.drive(operation::test_unit_ready()).await
     }
     async fn chip_info(&mut self) -> Result<ChipInfo> {
         self.drive(operation::chip_info()).await
@@ -154,22 +153,22 @@ impl DeviceIo for WebUsbDevice {
         self.drive(operation::capability()).await
     }
     async fn read_secure_mode(&mut self) -> Result<bool> {
-        Err(Error::new(
-            ErrorCode::Unsupported,
-            "Secure mode query is unavailable in this build (rockusb 0.4.0)",
-        ))
+        self.drive(operation::secure_mode()).await
     }
-    async fn read_com_log(&mut self, _data: &mut [u8]) -> Result<()> {
-        Err(Error::new(
-            ErrorCode::Unsupported,
-            "Serial log read is unavailable in this build (rockusb 0.4.0)",
-        ))
+    async fn read_com_log(&mut self, data: &mut [u8]) -> Result<()> {
+        let data: &mut [u8; 65536] = data
+            .try_into()
+            .map_err(|_| Error::invalid("Serial log buffer must be exactly 65536 bytes"))?;
+        self.drive(operation::read_com_log(data)).await
     }
-    async fn switch_usb3(&mut self, _tag: [u8; 8]) -> Result<bool> {
-        Err(Error::new(
-            ErrorCode::Unsupported,
-            "USB3 switching is unavailable in this build (rockusb 0.4.0)",
-        ))
+    async fn switch_usb3(&mut self, tag: [u8; 8]) -> Result<bool> {
+        self.drive(operation::switch_usb3(tag)).await?;
+        let marker = std::str::from_utf8(&tag)
+            .map_err(|_| Error::invalid("USB3 reconnect marker is not ASCII"))?;
+        invoke(&self.bridge, "switchUsb3Reconnect", &[marker.into()])
+            .await?
+            .as_bool()
+            .ok_or_else(|| Error::transport("Invalid USB3 reconnect response"))
     }
     async fn storage(&mut self) -> Result<StorageIndex> {
         self.drive(operation::storage()).await

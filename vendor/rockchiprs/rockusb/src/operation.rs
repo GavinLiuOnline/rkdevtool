@@ -382,6 +382,139 @@ pub fn capability() -> UsbOperation<'static, Capability> {
     UsbOperation::new(CommandBlock::capability())
 }
 
+/// Create operation to check that the device accepts commands
+pub fn test_unit_ready() -> UsbOperation<'static, ()> {
+    UsbOperation::new(CommandBlock::test_unit_ready())
+}
+
+/// Decode the secure boot state from the command status: a failed command means
+/// the device boots from a verified image.
+fn secure_mode_from_status(_io: &[u8], status: &CommandStatus) -> Result<bool, UsbOperationError> {
+    Ok(status.status == protocol::Status::FAILED)
+}
+
+fn require_success(_io: &[u8], status: &CommandStatus) -> Result<(), UsbOperationError> {
+    if status.status == protocol::Status::FAILED {
+        Err(UsbOperationError::FailedStatus)
+    } else {
+        Ok(())
+    }
+}
+
+enum RawStage {
+    Command,
+    Read,
+    Status,
+    Finish,
+}
+
+type ReplyDecode<T> = fn(&[u8], &CommandStatus) -> Result<T, UsbOperationError>;
+
+/// Operation for commands whose reply is not described by the command block
+/// transfer length, or whose result is encoded in the command status itself.
+pub struct RawOperation<'a, T> {
+    command_bytes: [u8; protocol::COMMAND_BLOCK_BYTES],
+    tag: u32,
+    read: Option<&'a mut [u8]>,
+    status_bytes: [u8; protocol::COMMAND_STATUS_BYTES],
+    next: RawStage,
+    decode: ReplyDecode<T>,
+}
+
+impl<'a, T> RawOperation<'a, T> {
+    fn from_block(block: CommandBlock, read: Option<&'a mut [u8]>, decode: ReplyDecode<T>) -> Self {
+        let mut command_bytes = [0u8; protocol::COMMAND_BLOCK_BYTES];
+        block.to_bytes(&mut command_bytes);
+        Self::from_command_bytes(command_bytes, block.tag(), read, decode)
+    }
+
+    fn from_command_bytes(
+        command_bytes: [u8; protocol::COMMAND_BLOCK_BYTES],
+        tag: u32,
+        read: Option<&'a mut [u8]>,
+        decode: ReplyDecode<T>,
+    ) -> Self {
+        Self {
+            command_bytes,
+            tag,
+            read,
+            status_bytes: [0u8; protocol::COMMAND_STATUS_BYTES],
+            next: RawStage::Command,
+            decode,
+        }
+    }
+}
+
+impl<T> OperationSteps<T> for RawOperation<'_, T> {
+    fn step(&mut self) -> UsbStep<'_, T> {
+        let mut current = RawStage::Finish;
+        std::mem::swap(&mut self.next, &mut current);
+        match current {
+            RawStage::Command => {
+                self.next = if self.read.is_some() {
+                    RawStage::Read
+                } else {
+                    RawStage::Status
+                };
+                UsbStep::WriteBulk {
+                    data: &self.command_bytes,
+                }
+            }
+            RawStage::Read => {
+                self.next = RawStage::Status;
+                match self.read.as_mut() {
+                    Some(data) => UsbStep::ReadBulk { data },
+                    None => UsbStep::Finished(Err(UsbOperationError::ReplyParseFailure)),
+                }
+            }
+            RawStage::Status => {
+                self.next = RawStage::Finish;
+                UsbStep::ReadBulk {
+                    data: &mut self.status_bytes,
+                }
+            }
+            RawStage::Finish => {
+                let decode = self.decode;
+                let reply: &[u8] = self.read.as_deref().unwrap_or(&[]);
+                let result = CommandStatus::from_bytes(&self.status_bytes)
+                    .map_err(UsbOperationError::from)
+                    .and_then(|status| {
+                        if status.tag != self.tag {
+                            return Err(UsbOperationError::TagMismatch);
+                        }
+                        decode(reply, &status)
+                    });
+                UsbStep::Finished(result)
+            }
+        }
+    }
+}
+
+/// Create operation to query the secure boot state
+pub fn secure_mode() -> RawOperation<'static, bool> {
+    RawOperation::from_block(CommandBlock::secure_mode(), None, secure_mode_from_status)
+}
+
+/// Create operation to read the device log into `data`
+pub fn read_com_log(data: &mut [u8; 65536]) -> RawOperation<'_, ()> {
+    RawOperation::from_block(
+        CommandBlock::read_com_log(),
+        Some(&mut data[..]),
+        require_success,
+    )
+}
+
+/// Create operation to request a USB3 reconnect advertising `tag`
+pub fn switch_usb3(tag: [u8; 8]) -> RawOperation<'static, ()> {
+    let tag_word = fastrand::u32(..);
+    RawOperation::from_command_bytes(
+        protocol::switch_usb3_block(tag, tag_word),
+        tag_word,
+        None,
+        require_success,
+    )
+}
+
 pub fn erase_lba(first: u32, count: u16) -> UsbOperation<'static, ()> {
     UsbOperation::new(CommandBlock::erase_lba(first, count))
 }

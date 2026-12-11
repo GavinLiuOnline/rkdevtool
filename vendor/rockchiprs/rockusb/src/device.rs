@@ -106,6 +106,34 @@ where
             .await
     }
 
+    /// check that the device accepts commands
+    pub async fn test_unit_ready(&mut self) -> DeviceResult<(), T> {
+        self.transport
+            .handle_operation(crate::operation::test_unit_ready())
+            .await
+    }
+
+    /// query the secure boot state; only meaningful in Maskrom mode
+    pub async fn secure_mode(&mut self) -> DeviceResult<bool, T> {
+        self.transport
+            .handle_operation(crate::operation::secure_mode())
+            .await
+    }
+
+    /// read the device log; the buffer must hold exactly 65536 bytes
+    pub async fn read_com_log(&mut self, data: &mut [u8; 65536]) -> DeviceResult<(), T> {
+        self.transport
+            .handle_operation(crate::operation::read_com_log(data))
+            .await
+    }
+
+    /// request a USB3 reconnect advertising `tag`
+    pub async fn switch_usb3(&mut self, tag: [u8; 8]) -> DeviceResult<(), T> {
+        self.transport
+            .handle_operation(crate::operation::switch_usb3(tag))
+            .await
+    }
+
     /// erase specified blocks
     pub async fn erase_lba(&mut self, first: u32, count: u16) -> DeviceResult<(), T> {
         self.transport

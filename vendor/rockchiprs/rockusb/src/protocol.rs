@@ -40,9 +40,11 @@ pub enum CommandCode {
     WriteNewEfuse = 0x23,
     ReadNewEfuse = 0x24,
     EraseLBA = 0x25,
+    ReadComLog = 0x28,
     SwitchStorage = 0x2A,
     GetStorageMedia = 0x2B,
     ReadCapability = 0xAA,
+    SwitchUsb3 = 0xBB,
     DeviceReset = 0xFF,
 }
 
@@ -396,6 +398,53 @@ impl CommandBlock {
         }
     }
 
+    /// Status-only command used to check that the device accepts commands
+    pub fn test_unit_ready() -> CommandBlock {
+        CommandBlock {
+            tag: fastrand::u32(..),
+            transfer_length: 0,
+            flags: Direction::In,
+            lun: 0,
+            cdb_length: 0x6,
+            cd_code: CommandCode::TestUnitReady,
+            cd_opcode: 0,
+            cd_address: 0,
+            cd_length: 0,
+        }
+    }
+
+    /// Rockchip reports the secure boot state through the command status of the
+    /// vendor command 0x24 with sub-code 2 instead of a data reply.
+    pub fn secure_mode() -> CommandBlock {
+        CommandBlock {
+            tag: fastrand::u32(..),
+            transfer_length: 0,
+            flags: Direction::In,
+            lun: 0,
+            cdb_length: 0x6,
+            cd_code: CommandCode::ReadNewEfuse,
+            cd_opcode: 2,
+            cd_address: 0,
+            cd_length: 0,
+        }
+    }
+
+    /// The log payload is read unconditionally, so the command block describes
+    /// no transfer and the fixed log size is carried in the CDB.
+    pub fn read_com_log() -> CommandBlock {
+        CommandBlock {
+            tag: fastrand::u32(..),
+            transfer_length: 0,
+            flags: Direction::In,
+            lun: 0,
+            cdb_length: 0xa,
+            cd_code: CommandCode::ReadComLog,
+            cd_opcode: 0,
+            cd_address: 0,
+            cd_length: 0x80,
+        }
+    }
+
     pub fn erase_lba(first: u32, count: u16) -> CommandBlock {
         CommandBlock {
             tag: fastrand::u32(..),
@@ -601,6 +650,25 @@ impl CommandBlock {
         })
     }
 }
+
+/// Serialize the USB3 switch command block.
+///
+/// Rockchip places the eight byte ASCII reconnect marker directly after the
+/// command code, overlapping the CDB fields used by other commands. That layout
+/// cannot be expressed by [`CommandBlock`], so the block is built here.
+pub fn switch_usb3_block(tag: [u8; 8], tag_word: u32) -> [u8; COMMAND_BLOCK_BYTES] {
+    let mut bytes = [0u8; COMMAND_BLOCK_BYTES];
+    bytes[..4].copy_from_slice(b"USBC");
+    bytes[4..8].copy_from_slice(&tag_word.to_be_bytes());
+    // No data phase: the device answers with the command status only.
+    bytes[12] = Direction::Out.into();
+    bytes[13] = 0;
+    bytes[14] = 0x6;
+    bytes[15] = CommandCode::SwitchUsb3.into();
+    bytes[16..24].copy_from_slice(&tag);
+    bytes
+}
+
 #[cfg(test)]
 mod test {
     use super::*;

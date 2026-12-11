@@ -275,7 +275,6 @@ where
     }
 }
 
-#[cfg(any(not(target_os = "windows"), test))]
 async fn send_usb3_request<Attempt>(request: Attempt) -> rkdevtool_core::Result<()>
 where
     Attempt: std::future::Future<Output = rkdevtool_core::Result<()>>,
@@ -360,9 +359,7 @@ impl DeviceIo for NativeDevice {
         self.device.as_ref().and(self.connection_instance.clone())
     }
     async fn test_unit_ready(&mut self) -> rkdevtool_core::Result<()> {
-        // rockusb 0.4.0 没有 TEST UNIT READY，设备句柄可用即视为就绪。
-        self.device()?;
-        Ok(())
+        self.device()?.test_unit_ready().await.map_err(transport)
     }
     async fn chip_info(&mut self) -> rkdevtool_core::Result<ChipInfo> {
         self.device()?.chip_info().await.map_err(transport)
@@ -377,22 +374,80 @@ impl DeviceIo for NativeDevice {
         self.device()?.capability().await.map_err(transport)
     }
     async fn read_secure_mode(&mut self) -> rkdevtool_core::Result<bool> {
-        Err(rkdevtool_core::Error::new(
-            rkdevtool_core::ErrorCode::Unsupported,
-            "Secure mode query is unavailable in this build (rockusb 0.4.0)",
-        ))
+        self.device()?.secure_mode().await.map_err(transport)
     }
-    async fn read_com_log(&mut self, _data: &mut [u8]) -> rkdevtool_core::Result<()> {
-        Err(rkdevtool_core::Error::new(
-            rkdevtool_core::ErrorCode::Unsupported,
-            "Serial log read is unavailable in this build (rockusb 0.4.0)",
-        ))
+    async fn read_com_log(&mut self, data: &mut [u8]) -> rkdevtool_core::Result<()> {
+        let data: &mut [u8; 65536] = data
+            .try_into()
+            .map_err(|_| Error::invalid("Serial log reads require exactly 65536 bytes"))?;
+        self.device()?.read_com_log(data).await.map_err(transport)
     }
-    async fn switch_usb3(&mut self, _tag: [u8; 8]) -> rkdevtool_core::Result<bool> {
-        Err(rkdevtool_core::Error::new(
-            rkdevtool_core::ErrorCode::Unsupported,
-            "USB3 switching is unavailable in this build (rockusb 0.4.0)",
-        ))
+    async fn switch_usb3(&mut self, tag: [u8; 8]) -> rkdevtool_core::Result<bool> {
+        let target = self.usb_identity.clone();
+        let result = {
+            let device = self.device()?;
+            send_usb3_request(async { device.switch_usb3(tag).await.map_err(transport) }).await
+        };
+        // Even a failed or timed-out reply can follow an applied switch. Never
+        // reuse the old interface after an attempted USB identity transition.
+        self.device = None;
+        self.connection_instance = None;
+        self.usb3_ready = None;
+        result?;
+        let locked_ids = self
+            .locks
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        let (candidate_id, identity, device, incarnation, instance, lock) = wait_for_usb3(
+            || async {
+                let mut matches = candidates()
+                    .await
+                    .map_err(transport)?
+                    .into_iter()
+                    .filter(|candidate| target.matches_usb3(&candidate.usb_identity, &tag));
+                let Some(candidate) = matches.next() else {
+                    return Ok(None);
+                };
+                if matches.next().is_some() {
+                    return Err(Error::transport(
+                        "More than one USB device has the selected USB3 marker",
+                    ));
+                }
+                Ok(Some(Usb3Observation {
+                    incarnation: candidate.incarnation.clone(),
+                    usb3_ready: candidate.usb3_ready,
+                    candidate,
+                }))
+            },
+            |candidate: Candidate| {
+                let lock = acquire_transition_lock(
+                    &std::env::temp_dir().join("rkdevtool-device-locks"),
+                    &locked_ids,
+                    &candidate.descriptor.id,
+                );
+                async move {
+                    let id = candidate.descriptor.id.clone();
+                    let lock = lock.map_err(transport)?;
+                    let identity = candidate.usb_identity.clone();
+                    let incarnation = candidate.incarnation.clone();
+                    let instance = candidate.connection_instance.clone();
+                    let device = open_candidate(candidate).await.map_err(transport)?;
+                    Ok((id, identity, device, incarnation, instance, lock))
+                }
+            },
+        )
+        .await?;
+        if let Some(lock) = lock {
+            self.locks.push((candidate_id.clone(), lock));
+        }
+        self.id = candidate_id;
+        self.usb_identity = identity;
+        self.incarnation = incarnation;
+        self.connection_instance = instance;
+        self.usb3_ready = Some(true);
+        self.device = Some(device);
+        Ok(true)
     }
     async fn storage(&mut self) -> rkdevtool_core::Result<StorageIndex> {
         self.device()?.storage().await.map_err(transport)
