@@ -8,10 +8,7 @@ use rkdevtool_core::{
 use std::path::Path;
 use std::time::Duration;
 
-#[cfg(not(target_os = "windows"))]
 type UsbDevice = rockusb::nusb::Device;
-#[cfg(target_os = "windows")]
-type UsbDevice = rockusb::windows::Device;
 
 struct Candidate {
     descriptor: DeviceDescriptor,
@@ -19,10 +16,7 @@ struct Candidate {
     usb3_ready: Option<bool>,
     incarnation: String,
     connection_instance: Option<String>,
-    #[cfg(not(target_os = "windows"))]
     info: nusb::DeviceInfo,
-    #[cfg(target_os = "windows")]
-    interface_path: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,7 +40,6 @@ fn is_super_speed(speed: Option<nusb::Speed>) -> Option<bool> {
     speed.map(|speed| matches!(speed, nusb::Speed::Super | nusb::Speed::SuperPlus))
 }
 
-#[cfg(not(target_os = "windows"))]
 fn candidate_speed(info: &nusb::DeviceInfo) -> Option<bool> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
@@ -59,7 +52,6 @@ fn candidate_speed(info: &nusb::DeviceInfo) -> Option<bool> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
 fn connection_instance(info: &nusb::DeviceInfo) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
@@ -82,7 +74,6 @@ fn connection_instance(info: &nusb::DeviceInfo) -> Option<String> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
 fn identity(info: &nusb::DeviceInfo) -> String {
     #[cfg(target_os = "macos")]
     {
@@ -113,7 +104,6 @@ fn linux_identity(bus: u8, ports: &[u8], address: u8) -> String {
     )
 }
 
-#[cfg(not(target_os = "windows"))]
 async fn candidates() -> Result<Vec<Candidate>> {
     let infos = nusb::list_devices()
         .await
@@ -151,70 +141,6 @@ async fn candidates() -> Result<Vec<Candidate>> {
     Ok(devices)
 }
 
-#[cfg(target_os = "windows")]
-async fn candidates() -> Result<Vec<Candidate>> {
-    let usb_infos: Vec<_> = nusb::list_devices()
-        .await
-        .map(|devices| devices.collect())
-        .unwrap_or_default();
-    let infos = rockusb::windows::devices_with_modes()
-        .await
-        .map_err(|error| {
-            NativeError::new(
-                "transport",
-                format!("Enumerate official Rockusb driver: {error}"),
-            )
-        })?;
-    Ok(infos
-        .into_iter()
-        .map(|info| {
-            // Keep full topology in the public opaque ID so Maskrom and Loader remain
-            // the same board even though Windows changes their interface paths.
-            let usb = usb_infos.iter().find(|usb| {
-                usb.instance_id()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case(&info.instance_id)
-            });
-            let physical = usb
-                .filter(|usb| !usb.bus_id().is_empty() && !usb.port_chain().is_empty())
-                .map(|usb| {
-                    format!(
-                        "windows:{}:{}",
-                        usb.bus_id(),
-                        usb.port_chain()
-                            .iter()
-                            .map(u8::to_string)
-                            .collect::<Vec<_>>()
-                            .join(".")
-                    )
-                });
-            let id = physical.unwrap_or_else(|| info.interface_path.clone());
-            let mode = info.mode.as_str().to_string();
-            let label = format!(
-                "{} : {}",
-                info.short_location.as_deref().unwrap_or("Rockchip"),
-                mode.to_ascii_uppercase()
-            );
-            Candidate {
-                usb_identity: UsbIdentity {
-                    vendor_id: 0x2207,
-                    product_id: info.product_id,
-                    mode: mode.clone(),
-                    serial_number: usb.and_then(|usb| usb.serial_number().map(str::to_owned)),
-                },
-                usb3_ready: usb.and_then(|usb| is_super_speed(usb.speed())),
-                descriptor: DeviceDescriptor { id, mode, label },
-                incarnation: usb
-                    .map(|usb| format!("{:?}:{}", usb.id(), usb.device_address()))
-                    .unwrap_or_else(|| info.interface_path.clone()),
-                connection_instance: usb
-                    .map(|usb| format!("{:?}:{}", usb.id(), usb.device_address())),
-                interface_path: info.interface_path,
-            }
-        })
-        .collect())
-}
-
 pub async fn list_devices() -> Result<Vec<DeviceDescriptor>> {
     let mut devices = candidates()
         .await?
@@ -246,21 +172,9 @@ async fn find_candidate(id: &str) -> Result<Candidate> {
 }
 
 async fn open_candidate(candidate: Candidate) -> Result<UsbDevice> {
-    #[cfg(not(target_os = "windows"))]
-    {
-        UsbDevice::from_usb_device_info(candidate.info)
-            .await
-            .map_err(|error| NativeError::new("transport", format!("Open RockUSB device: {error}")))
-    }
-    #[cfg(target_os = "windows")]
-    {
-        UsbDevice::from_interface_path(&candidate.interface_path).map_err(|error| {
-            NativeError::new(
-                "transport",
-                format!("Open installed Rockusb driver: {error}"),
-            )
-        })
-    }
+    UsbDevice::from_usb_device_info(candidate.info)
+        .await
+        .map_err(|error| NativeError::new("transport", format!("Open RockUSB device: {error}")))
 }
 
 pub struct NativeDevice {
