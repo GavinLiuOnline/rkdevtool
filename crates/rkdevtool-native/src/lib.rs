@@ -3,6 +3,7 @@
 mod connection;
 mod library;
 mod locks;
+mod maskrom;
 mod service;
 pub mod source;
 mod types;

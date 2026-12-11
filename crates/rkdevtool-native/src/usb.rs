@@ -270,6 +270,9 @@ pub struct NativeDevice {
     incarnation: String,
     connection_instance: Option<String>,
     device: Option<UsbDevice>,
+    // Once the maskrom boot areas are written through libusb, the nusb handle is
+    // released so both backends never hold the same device at once.
+    maskrom_handoff: bool,
     // A USB3 transition can change hub topology. Keep every acquired identity
     // locked until the session ends, including the original public device ID.
     locks: Vec<(String, DeviceLock)>,
@@ -294,6 +297,7 @@ impl NativeDevice {
             incarnation,
             connection_instance,
             device: Some(device),
+            maskrom_handoff: false,
             locks: vec![(id.to_string(), lock)],
         })
     }
@@ -510,10 +514,34 @@ impl DeviceIo for NativeDevice {
             .map_err(transport)
     }
     async fn write_maskrom_area(&mut self, area: u16, data: &[u8]) -> rkdevtool_core::Result<()> {
-        self.device()?
-            .write_maskrom_area(area, data)
-            .await
-            .map_err(transport)
+        // The nusb/usbfs path can hang forever on RK3399 ROM vendor requests, so
+        // the boot areas go through libusb like the reference host tool does.
+        // Releasing the nusb handle first keeps both backends from sharing the
+        // device, which otherwise makes the vendor request time out.
+        if !self.maskrom_handoff {
+            self.device = None;
+            self.maskrom_handoff = true;
+        }
+        let identity = self.id.clone();
+        let payload = data.to_vec();
+        let outcome =
+            tokio::task::spawn_blocking(move || crate::maskrom::write_area(&identity, area, &payload))
+                .await
+                .map_err(|error| {
+                    Error::transport(format!("Maskrom transfer task failed: {error}"))
+                })?;
+        match outcome {
+            crate::maskrom::Outcome::Done => Ok(()),
+            crate::maskrom::Outcome::Failed(message) => Err(Error::transport(message)),
+            crate::maskrom::Outcome::Unavailable(_) => {
+                self.maskrom_handoff = false;
+                self.reconnect_maskrom().await?;
+                self.device()?
+                    .write_maskrom_area(area, data)
+                    .await
+                    .map_err(transport)
+            }
+        }
     }
     async fn erase_block(
         &mut self,
@@ -551,6 +579,7 @@ impl DeviceIo for NativeDevice {
     }
     async fn reconnect(&mut self) -> rkdevtool_core::Result<()> {
         self.device = None;
+        self.maskrom_handoff = false;
         self.connection_instance = None;
         let id = &self.id;
         let (device, incarnation, connection_instance, usb_identity, usb3_ready) =
@@ -580,6 +609,7 @@ impl DeviceIo for NativeDevice {
     }
     async fn reconnect_maskrom(&mut self) -> rkdevtool_core::Result<()> {
         self.device = None;
+        self.maskrom_handoff = false;
         self.connection_instance = None;
         let previous = self.incarnation.clone();
         let mut disconnected = false;

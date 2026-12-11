@@ -332,9 +332,12 @@ fn collected_files_are_listed_and_reused_without_usb() {
     assert_eq!(json(&duplicate)["error"]["code"], "already_exists");
 
     // A bare collected name passes input validation and reaches device selection.
+    // Pin a device ID so a board attached to the host cannot change the outcome.
     let write = run(&[
         "--library-dir",
         root,
+        "--device",
+        "usb:99:99.99",
         "wl",
         "p710.img",
         "--partition",
