@@ -23,6 +23,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, ubuntu-22.04-arm, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # macOS runners are scarce; a queued or cancelled macOS leg must never block
+    # the release jobs that depend on this workflow. Opt in with the repository
+    # variable ENABLE_MACOS=true when macOS runners are available.
+    if: matrix.os != 'macos-latest' || vars.ENABLE_MACOS == 'true'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -107,6 +111,7 @@ jobs:
       matrix:
         os: [macos-latest, ubuntu-22.04-arm]
     runs-on: ${{ matrix.os }}
+    if: matrix.os != 'macos-latest' || vars.ENABLE_MACOS == 'true'
     steps:
       - uses: actions/checkout@v6
         with:

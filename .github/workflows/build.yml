@@ -68,6 +68,9 @@ jobs:
             config: src-tauri/tauri.bundle.conf.json
 
     runs-on: ${{ matrix.platform }}
+    # Skip macOS packaging by default: an unavailable macOS runner must not hold
+    # up the Linux and Windows artifacts. Re-enable with ENABLE_MACOS=true.
+    if: matrix.platform != 'macos-latest' || vars.ENABLE_MACOS == 'true'
     steps:
       - uses: actions/checkout@v6
         with:
@@ -214,6 +217,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             extension: .exe
     runs-on: ${{ matrix.platform }}
+    if: matrix.platform != 'macos-latest' || vars.ENABLE_MACOS == 'true'
     steps:
       - uses: actions/checkout@v6
         with:
