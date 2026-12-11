@@ -11,7 +11,10 @@ use std::time::Duration;
 const REQUEST_TYPE: u8 = 0x40;
 const REQUEST: u8 = 0x0c;
 const BLOCK: usize = 4096;
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// The reference host tool passes `CMD_TIMEOUT = 0` (wait forever) to libusb.
+/// The ROM verifies the entry CRC and starts the DDR blob while the final
+/// transfer is pending, which can take far longer than a plain 4 KiB packet.
+const TIMEOUT: Duration = Duration::from_secs(120);
 const ROCKCHIP_VENDOR: u16 = 0x2207;
 
 pub enum Outcome {
@@ -39,7 +42,13 @@ pub fn write_area(identity: &str, area: u16, data: &[u8]) -> Outcome {
                 ))
             }
             Err(error) => {
-                return Outcome::Failed(format!("Maskrom area 0x{area:03x} block {index}: {error}"))
+                // Cancelling a vendor request leaves the ROM waiting on a
+                // half-transferred entry; reset the port so the caller's retry
+                // starts from a usable state instead of failing at block 0.
+                let _ = handle.reset();
+                return Outcome::Failed(format!(
+                    "Maskrom area 0x{area:03x} block {index}: {error}"
+                ));
             }
         }
     }

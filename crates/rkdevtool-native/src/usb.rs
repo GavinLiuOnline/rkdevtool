@@ -184,9 +184,6 @@ pub struct NativeDevice {
     incarnation: String,
     connection_instance: Option<String>,
     device: Option<UsbDevice>,
-    // Once the maskrom boot areas are written through libusb, the nusb handle is
-    // released so both backends never hold the same device at once.
-    maskrom_handoff: bool,
     // A USB3 transition can change hub topology. Keep every acquired identity
     // locked until the session ends, including the original public device ID.
     locks: Vec<(String, DeviceLock)>,
@@ -211,7 +208,6 @@ impl NativeDevice {
             incarnation,
             connection_instance,
             device: Some(device),
-            maskrom_handoff: false,
             locks: vec![(id.to_string(), lock)],
         })
     }
@@ -489,10 +485,10 @@ impl DeviceIo for NativeDevice {
         // device, which otherwise makes the vendor request time out.
         #[cfg(target_os = "linux")]
         {
-            if !self.maskrom_handoff {
-                self.device = None;
-                self.maskrom_handoff = true;
-            }
+            // Drop the nusb handle before every boot-area write: the session can
+            // reopen it between attempts, and two handles on one device make the
+            // vendor request time out.
+            self.device = None;
             let identity = self.id.clone();
             let payload = data.to_vec();
             let outcome = tokio::task::spawn_blocking(move || {
@@ -507,7 +503,6 @@ impl DeviceIo for NativeDevice {
                     eprintln!(
                         "libusb maskrom transport unavailable ({message}); falling back to nusb"
                     );
-                    self.maskrom_handoff = false;
                     self.reconnect_maskrom().await?;
                     self.device()?
                         .write_maskrom_area(area, data)
@@ -566,7 +561,6 @@ impl DeviceIo for NativeDevice {
     }
     async fn reconnect(&mut self) -> rkdevtool_core::Result<()> {
         self.device = None;
-        self.maskrom_handoff = false;
         self.connection_instance = None;
         let id = &self.id;
         let (device, incarnation, connection_instance, usb_identity, usb3_ready) =
@@ -596,7 +590,6 @@ impl DeviceIo for NativeDevice {
     }
     async fn reconnect_maskrom(&mut self) -> rkdevtool_core::Result<()> {
         self.device = None;
-        self.maskrom_handoff = false;
         self.connection_instance = None;
         let previous = self.incarnation.clone();
         let mut disconnected = false;
