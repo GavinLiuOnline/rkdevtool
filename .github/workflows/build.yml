@@ -137,6 +137,24 @@ jobs:
       - name: Prepare the CLI bundled with the desktop application
         run: node scripts/prepare-desktop-cli.mjs --target ${{ matrix.target }}
 
+      # Updater artifacts must be signed. Forks without the signing key would
+      # otherwise fail after bundling, before the artifacts are uploaded.
+      - name: Configure updater artifacts
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            enabled=true
+          else
+            enabled=false
+          fi
+          printf '{"bundle":{"createUpdaterArtifacts":%s}}' "$enabled" > "$RUNNER_TEMP/updater-config.json"
+          {
+            printf 'TAURI_UPDATER_CONFIG=%s\n' "$RUNNER_TEMP/updater-config.json"
+            printf 'TAURI_UPDATER_ENABLED=%s\n' "$enabled"
+          } >> "$GITHUB_ENV"
+
       # 普通 push：只签名构建，不公证（无需 APPLE_ID/PASSWORD）
       - name: Build (branch push)
         if: github.ref_type == 'branch'
@@ -150,7 +168,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: apps/desktop
-          args: ${{ matrix.args }} --config ${{ matrix.config }}
+          args: ${{ matrix.args }} --config ${{ matrix.config }} --config ${{ env.TAURI_UPDATER_CONFIG }}
 
       - name: Upload workflow artifacts
         if: github.ref_type == 'branch'
@@ -181,9 +199,9 @@ jobs:
           releaseBody: ${{ steps.release-notes.outputs.body }}
           releaseDraft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
-          includeUpdaterJson: true
+          includeUpdaterJson: ${{ env.TAURI_UPDATER_ENABLED == 'true' }}
           updaterJsonPreferNsis: true
-          args: ${{ matrix.args }} --config ${{ matrix.config }}
+          args: ${{ matrix.args }} --config ${{ matrix.config }} --config ${{ env.TAURI_UPDATER_CONFIG }}
 
   build-cli:
     needs: validate
