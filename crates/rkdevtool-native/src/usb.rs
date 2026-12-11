@@ -515,32 +515,44 @@ impl DeviceIo for NativeDevice {
     }
     async fn write_maskrom_area(&mut self, area: u16, data: &[u8]) -> rkdevtool_core::Result<()> {
         // The nusb/usbfs path can hang forever on RK3399 ROM vendor requests, so
-        // the boot areas go through libusb like the reference host tool does.
+        // Linux hands the boot areas to libusb like the reference host tool.
         // Releasing the nusb handle first keeps both backends from sharing the
         // device, which otherwise makes the vendor request time out.
-        if !self.maskrom_handoff {
-            self.device = None;
-            self.maskrom_handoff = true;
-        }
-        let identity = self.id.clone();
-        let payload = data.to_vec();
-        let outcome = tokio::task::spawn_blocking(move || {
-            crate::maskrom::write_area(&identity, area, &payload)
-        })
-        .await
-        .map_err(|error| Error::transport(format!("Maskrom transfer task failed: {error}")))?;
-        match outcome {
-            crate::maskrom::Outcome::Done => Ok(()),
-            crate::maskrom::Outcome::Failed(message) => Err(Error::transport(message)),
-            crate::maskrom::Outcome::Unavailable(message) => {
-                eprintln!("libusb maskrom transport unavailable ({message}); falling back to nusb");
-                self.maskrom_handoff = false;
-                self.reconnect_maskrom().await?;
-                self.device()?
-                    .write_maskrom_area(area, data)
-                    .await
-                    .map_err(transport)
+        #[cfg(target_os = "linux")]
+        {
+            if !self.maskrom_handoff {
+                self.device = None;
+                self.maskrom_handoff = true;
             }
+            let identity = self.id.clone();
+            let payload = data.to_vec();
+            let outcome = tokio::task::spawn_blocking(move || {
+                crate::maskrom::write_area(&identity, area, &payload)
+            })
+            .await
+            .map_err(|error| Error::transport(format!("Maskrom transfer task failed: {error}")))?;
+            match outcome {
+                crate::maskrom::Outcome::Done => Ok(()),
+                crate::maskrom::Outcome::Failed(message) => Err(Error::transport(message)),
+                crate::maskrom::Outcome::Unavailable(message) => {
+                    eprintln!(
+                        "libusb maskrom transport unavailable ({message}); falling back to nusb"
+                    );
+                    self.maskrom_handoff = false;
+                    self.reconnect_maskrom().await?;
+                    self.device()?
+                        .write_maskrom_area(area, data)
+                        .await
+                        .map_err(transport)
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.device()?
+                .write_maskrom_area(area, data)
+                .await
+                .map_err(transport)
         }
     }
     async fn erase_block(

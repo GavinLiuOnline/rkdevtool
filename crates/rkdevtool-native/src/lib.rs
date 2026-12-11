@@ -8,6 +8,7 @@
 mod connection;
 mod library;
 mod locks;
+#[cfg(target_os = "linux")]
 mod maskrom;
 mod service;
 pub mod source;

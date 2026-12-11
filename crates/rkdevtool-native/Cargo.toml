@@ -15,7 +15,6 @@ rkdevtool-formats.workspace = true
 rockusb = { workspace = true, features = ["nusb"] }
 rockfile.workspace = true
 nusb = { version = "0.2.1", features = ["tokio"] }
-rusb = "0.9"
 async-trait.workspace = true
 futures.workspace = true
 serde.workspace = true
@@ -27,3 +26,8 @@ schemars = "1"
 [dev-dependencies]
 tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
+
+# The RK3399 ROM vendor requests only stall on Linux/usbfs, so the libusb
+# fallback is built there alone; Windows and macOS keep the nusb transport.
+[target.'cfg(target_os = "linux")'.dependencies]
+rusb = "0.9"
