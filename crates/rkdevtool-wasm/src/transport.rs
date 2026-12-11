@@ -138,7 +138,8 @@ impl DeviceIo for WebUsbDevice {
             .ok_or_else(|| Error::transport("Invalid Maskrom descriptor response"))
     }
     async fn test_unit_ready(&mut self) -> Result<()> {
-        self.drive(operation::test_unit_ready()).await
+        // rockusb 0.4.0 exposes no TEST UNIT READY; the open handle is readiness.
+        Ok(())
     }
     async fn chip_info(&mut self) -> Result<ChipInfo> {
         self.drive(operation::chip_info()).await
@@ -153,22 +154,22 @@ impl DeviceIo for WebUsbDevice {
         self.drive(operation::capability()).await
     }
     async fn read_secure_mode(&mut self) -> Result<bool> {
-        self.drive(operation::secure_mode()).await
+        Err(Error::new(
+            ErrorCode::Unsupported,
+            "Secure mode query is unavailable in this build (rockusb 0.4.0)",
+        ))
     }
-    async fn read_com_log(&mut self, data: &mut [u8]) -> Result<()> {
-        let data = data
-            .try_into()
-            .map_err(|_| Error::invalid("Serial log buffer must be exactly 65536 bytes"))?;
-        self.drive(operation::read_com_log(data)).await
+    async fn read_com_log(&mut self, _data: &mut [u8]) -> Result<()> {
+        Err(Error::new(
+            ErrorCode::Unsupported,
+            "Serial log read is unavailable in this build (rockusb 0.4.0)",
+        ))
     }
-    async fn switch_usb3(&mut self, tag: [u8; 8]) -> Result<bool> {
-        self.drive(operation::switch_usb3(tag)).await?;
-        let tag =
-            std::str::from_utf8(&tag).map_err(|_| Error::invalid("USB3 marker is not ASCII"))?;
-        invoke(&self.bridge, "switchUsb3Reconnect", &[tag.into()])
-            .await?
-            .as_bool()
-            .ok_or_else(|| Error::transport("Invalid USB3 reconnect response"))
+    async fn switch_usb3(&mut self, _tag: [u8; 8]) -> Result<bool> {
+        Err(Error::new(
+            ErrorCode::Unsupported,
+            "USB3 switching is unavailable in this build (rockusb 0.4.0)",
+        ))
     }
     async fn storage(&mut self) -> Result<StorageIndex> {
         self.drive(operation::storage()).await
@@ -197,19 +198,20 @@ impl DeviceIo for WebUsbDevice {
     async fn write_maskrom_area(&mut self, area: u16, data: &[u8]) -> Result<()> {
         self.drive(operation::write_area(area, data)).await
     }
-    async fn erase_block(&mut self, chip: u8, start: u32, count: u16, force: bool) -> Result<()> {
-        self.drive(operation::erase_block(chip, start, count, force))
-            .await
+    async fn erase_block(&mut self, _chip: u8, start: u32, count: u16, force: bool) -> Result<()> {
+        if force {
+            self.drive(operation::erase_force(start, count)).await
+        } else {
+            self.drive(operation::erase_lba(start, count)).await
+        }
     }
-    async fn read_sector(&mut self, chip: u8, start: u32, data: &mut [u8]) -> Result<u32> {
-        validate_transfer(data.len(), 528)?;
-        self.drive(operation::read_sector(chip, start, data))
+    async fn read_sector(&mut self, _chip: u8, start: u32, data: &mut [u8]) -> Result<u32> {
+        self.drive(operation::read_lba(start, data))
             .await
             .map(Into::into)
     }
-    async fn write_sector(&mut self, chip: u8, start: u32, data: &[u8]) -> Result<u32> {
-        validate_transfer(data.len(), 528)?;
-        self.drive(operation::write_sector(chip, start, data))
+    async fn write_sector(&mut self, _chip: u8, start: u32, data: &[u8]) -> Result<u32> {
+        self.drive(operation::write_lba(start, data))
             .await
             .map(Into::into)
     }
