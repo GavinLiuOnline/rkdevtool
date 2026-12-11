@@ -71,7 +71,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          token: ${{ secrets.CHECKOUT_TOKEN }}
+          token: ${{ secrets.CHECKOUT_TOKEN || github.token }}
           fetch-depth: 0
           submodules: true
           persist-credentials: false
@@ -217,7 +217,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          token: ${{ secrets.CHECKOUT_TOKEN }}
+          token: ${{ secrets.CHECKOUT_TOKEN || github.token }}
           fetch-depth: 0
           submodules: true
           persist-credentials: false

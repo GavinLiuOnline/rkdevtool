@@ -172,8 +172,9 @@ impl Library {
         name: Option<&str>,
     ) -> Result<(String, PathBuf, bool)> {
         ensure_kind(kind)?;
-        let metadata = fs::metadata(source)
-            .map_err(|error| NativeError::invalid(format!("Cannot read {}: {error}", source.display())))?;
+        let metadata = fs::metadata(source).map_err(|error| {
+            NativeError::invalid(format!("Cannot read {}: {error}", source.display()))
+        })?;
         if !metadata.is_file() || metadata.len() == 0 {
             return Err(NativeError::invalid(format!(
                 "Collected files must be nonempty regular files: {}",
@@ -216,9 +217,11 @@ impl Library {
             ));
         }
         let directory = self.kind_dir(kind);
-        tokio::fs::create_dir_all(&directory).await.map_err(|error| {
-            NativeError::new("io", format!("Create {}: {error}", directory.display()))
-        })?;
+        tokio::fs::create_dir_all(&directory)
+            .await
+            .map_err(|error| {
+                NativeError::new("io", format!("Create {}: {error}", directory.display()))
+            })?;
         let already_stored = tokio::fs::canonicalize(source)
             .await
             .ok()
@@ -226,26 +229,30 @@ impl Library {
             .is_some_and(|(source, destination)| source == destination);
         if !already_stored {
             if destination.exists() {
-                tokio::fs::remove_file(&destination).await.map_err(|error| {
-                    NativeError::new(
-                        "io",
-                        format!("Replace {}: {error}", destination.display()),
-                    )
-                })?;
+                tokio::fs::remove_file(&destination)
+                    .await
+                    .map_err(|error| {
+                        NativeError::new(
+                            "io",
+                            format!("Replace {}: {error}", destination.display()),
+                        )
+                    })?;
             }
             // Hard links keep multi-gigabyte images from being duplicated when
             // the source already sits on the same filesystem.
             if tokio::fs::hard_link(source, &destination).await.is_err() {
-                tokio::fs::copy(source, &destination).await.map_err(|error| {
-                    NativeError::new(
-                        "io",
-                        format!(
-                            "Copy {} to {}: {error}",
-                            source.display(),
-                            destination.display()
-                        ),
-                    )
-                })?;
+                tokio::fs::copy(source, &destination)
+                    .await
+                    .map_err(|error| {
+                        NativeError::new(
+                            "io",
+                            format!(
+                                "Copy {} to {}: {error}",
+                                source.display(),
+                                destination.display()
+                            ),
+                        )
+                    })?;
             }
         }
         let size = tokio::fs::metadata(&destination).await?.len();
@@ -300,10 +307,7 @@ impl Library {
         // Never delete outside the collection, even if the index was edited.
         if entry.path.starts_with(self.kind_dir(kind)) && entry.path.exists() {
             tokio::fs::remove_file(&entry.path).await.map_err(|error| {
-                NativeError::new(
-                    "io",
-                    format!("Remove {}: {error}", entry.path.display()),
-                )
+                NativeError::new("io", format!("Remove {}: {error}", entry.path.display()))
             })?;
         }
         self.write_index(&entries)?;
@@ -366,15 +370,16 @@ pub fn unix_now() -> u64 {
 
 /// SHA-256 of a file, streamed so images of any size stay in memory bounds.
 pub async fn hash_file(path: &Path) -> Result<String> {
-    let mut file = tokio::fs::File::open(path).await.map_err(|error| {
-        NativeError::new("io", format!("Open {}: {error}", path.display()))
-    })?;
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|error| NativeError::new("io", format!("Open {}: {error}", path.display())))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; HASH_BUFFER];
     loop {
-        let read = file.read(&mut buffer).await.map_err(|error| {
-            NativeError::new("io", format!("Read {}: {error}", path.display()))
-        })?;
+        let read = file
+            .read(&mut buffer)
+            .await
+            .map_err(|error| NativeError::new("io", format!("Read {}: {error}", path.display())))?;
         if read == 0 {
             break;
         }
@@ -394,7 +399,14 @@ mod tests {
         let source = directory.path().join("rk3399_loader_v1.30.130.bin");
         tokio::fs::write(&source, [7u8; 4096]).await.unwrap();
         let entry = library
-            .add(LOADER_KIND, &source, None, Some("rk3399"), Some("1.30.130"), false)
+            .add(
+                LOADER_KIND,
+                &source,
+                None,
+                Some("rk3399"),
+                Some("1.30.130"),
+                false,
+            )
             .await
             .unwrap();
         assert_eq!(entry.name, "rk3399_loader_v1.30.130.bin");
@@ -405,7 +417,12 @@ mod tests {
         assert_eq!(library.entries(&[LOADER_KIND]).unwrap().len(), 1);
         assert!(library.entries(&[IMAGE_KIND]).unwrap().is_empty());
         let reopened = Library::new(directory.path());
-        assert_eq!(reopened.lookup(&[LOADER_KIND], entry.name.as_str()).unwrap(), Some(entry.clone()));
+        assert_eq!(
+            reopened
+                .lookup(&[LOADER_KIND], entry.name.as_str())
+                .unwrap(),
+            Some(entry.clone())
+        );
         assert_eq!(
             reopened
                 .lookup(&[LOADER_KIND], "rk3399_loader_v1.30.130")
@@ -420,7 +437,10 @@ mod tests {
                 .map(|found| found.name),
             Some(entry.name.clone())
         );
-        assert!(reopened.lookup(&[IMAGE_KIND], &entry.name).unwrap().is_none());
+        assert!(reopened
+            .lookup(&[IMAGE_KIND], &entry.name)
+            .unwrap()
+            .is_none());
         let removed = reopened.remove(LOADER_KIND, &entry.name).await.unwrap();
         assert!(!removed.path.exists());
         assert!(reopened.entries(&[LOADER_KIND]).unwrap().is_empty());
@@ -469,7 +489,10 @@ mod tests {
             .await
             .unwrap();
         tokio::fs::remove_file(&entry.path).await.unwrap();
-        assert!(library.lookup(&[IMAGE_KIND], "image.img").unwrap().is_none());
+        assert!(library
+            .lookup(&[IMAGE_KIND], "image.img")
+            .unwrap()
+            .is_none());
         assert!(library.entries(&[IMAGE_KIND]).unwrap().len() == 1);
     }
 

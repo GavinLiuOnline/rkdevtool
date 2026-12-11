@@ -10,6 +10,7 @@ pub trait PlatformBound {}
 impl<T: ?Sized> PlatformBound for T {}
 
 /// A resource with 64-bit offsets; implementations need only buffer the requested range.
+#[allow(clippy::double_must_use)] // async_trait repeats #[must_use] on the desugared methods
 #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
 pub trait ByteSource: PlatformBound {

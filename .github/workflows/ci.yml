@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          token: ${{ secrets.CHECKOUT_TOKEN }}
+          token: ${{ secrets.CHECKOUT_TOKEN || github.token }}
           fetch-depth: 0
           submodules: true
           persist-credentials: false
@@ -39,7 +39,9 @@ jobs:
       - name: Test portable formats, engine, native service, CLI and MCP
         run: cargo test --locked --workspace --exclude rkdevtool-tauri
       - name: Lint headless crates
-        run: cargo clippy --locked --workspace --exclude rkdevtool-tauri --all-targets --no-deps -- -D warnings
+        # async_trait repeats #[must_use] on generated methods; newer clippy flags
+        # that as clippy::double_must_use for every async trait in the workspace.
+        run: cargo clippy --locked --workspace --exclude rkdevtool-tauri --all-targets --no-deps -- -D warnings -A clippy::double-must-use
 
   web:
     name: Shared UI and WebUSB/WASM
@@ -47,7 +49,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          token: ${{ secrets.CHECKOUT_TOKEN }}
+          token: ${{ secrets.CHECKOUT_TOKEN || github.token }}
           fetch-depth: 0
           submodules: true
           persist-credentials: false
@@ -75,7 +77,7 @@ jobs:
       - name: Check the portable engine for WASM
         run: cargo check --locked -p rkdevtool-core -p rkdevtool-formats --target wasm32-unknown-unknown
       - name: Lint the WASM adapter
-        run: cargo clippy --locked -p rkdevtool-wasm --target wasm32-unknown-unknown --no-deps -- -D warnings
+        run: cargo clippy --locked -p rkdevtool-wasm --target wasm32-unknown-unknown --no-deps -- -D warnings -A clippy::double-must-use
       - name: Install wasm-pack
         run: cargo install wasm-pack --version 0.13.1 --locked
       - name: Build browser application and actual WASM bindings
@@ -108,7 +110,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          token: ${{ secrets.CHECKOUT_TOKEN }}
+          token: ${{ secrets.CHECKOUT_TOKEN || github.token }}
           fetch-depth: 0
           submodules: true
           persist-credentials: false
@@ -135,4 +137,4 @@ jobs:
         run: |
           cargo check --locked -p rkdevtool-tauri
           cargo test --locked -p rkdevtool-tauri --lib
-          cargo clippy --locked -p rkdevtool-tauri --all-targets --no-deps -- -D warnings
+          cargo clippy --locked -p rkdevtool-tauri --all-targets --no-deps -- -D warnings -A clippy::double-must-use

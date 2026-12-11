@@ -1,5 +1,10 @@
 //! Native host services shared by the desktop application, CLI and MCP server.
 //! Hardware and filesystem resources live here; firmware rules remain in core.
+
+// The transition lock and the USB3 helpers are kept for the RockUSB backend that
+// exposes the 0x10 capability bit; they stay inert until that backend returns.
+#![allow(dead_code)]
+
 mod connection;
 mod library;
 mod locks;

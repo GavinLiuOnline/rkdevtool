@@ -524,16 +524,16 @@ impl DeviceIo for NativeDevice {
         }
         let identity = self.id.clone();
         let payload = data.to_vec();
-        let outcome =
-            tokio::task::spawn_blocking(move || crate::maskrom::write_area(&identity, area, &payload))
-                .await
-                .map_err(|error| {
-                    Error::transport(format!("Maskrom transfer task failed: {error}"))
-                })?;
+        let outcome = tokio::task::spawn_blocking(move || {
+            crate::maskrom::write_area(&identity, area, &payload)
+        })
+        .await
+        .map_err(|error| Error::transport(format!("Maskrom transfer task failed: {error}")))?;
         match outcome {
             crate::maskrom::Outcome::Done => Ok(()),
             crate::maskrom::Outcome::Failed(message) => Err(Error::transport(message)),
-            crate::maskrom::Outcome::Unavailable(_) => {
+            crate::maskrom::Outcome::Unavailable(message) => {
+                eprintln!("libusb maskrom transport unavailable ({message}); falling back to nusb");
                 self.maskrom_handoff = false;
                 self.reconnect_maskrom().await?;
                 self.device()?
@@ -563,7 +563,10 @@ impl DeviceIo for NativeDevice {
         start: u32,
         data: &mut [u8],
     ) -> rkdevtool_core::Result<u32> {
-        self.device()?.read_lba(start, data).await.map_err(transport)
+        self.device()?
+            .read_lba(start, data)
+            .await
+            .map_err(transport)
     }
     async fn write_sector(
         &mut self,
@@ -571,7 +574,10 @@ impl DeviceIo for NativeDevice {
         start: u32,
         data: &[u8],
     ) -> rkdevtool_core::Result<u32> {
-        self.device()?.write_lba(start, data).await.map_err(transport)
+        self.device()?
+            .write_lba(start, data)
+            .await
+            .map_err(transport)
     }
     async fn reset_device(&mut self, opcode: ResetOpcode) -> rkdevtool_core::Result<()> {
         self.connection_instance = None;

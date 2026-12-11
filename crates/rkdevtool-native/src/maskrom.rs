@@ -22,13 +22,11 @@ pub enum Outcome {
     /// The device rejected the transfer.
     Failed(String),
 }
-
 /// Write one boot entry to a maskrom area, mirroring `RKU_DeviceRequest`.
 pub fn write_area(identity: &str, area: u16, data: &[u8]) -> Outcome {
     let handle = match open(identity) {
         Ok(handle) => handle,
-        Err(Failure::Unavailable(message)) => return Outcome::Unavailable(message),
-        Err(Failure::Failed(message)) => return Outcome::Failed(message),
+        Err(message) => return Outcome::Unavailable(message),
     };
     let (framed, pending) = frame(data);
     for (index, chunk) in framed.chunks(BLOCK).enumerate() {
@@ -41,9 +39,7 @@ pub fn write_area(identity: &str, area: u16, data: &[u8]) -> Outcome {
                 ))
             }
             Err(error) => {
-                return Outcome::Failed(format!(
-                    "Maskrom area 0x{area:03x} block {index}: {error}"
-                ))
+                return Outcome::Failed(format!("Maskrom area 0x{area:03x} block {index}: {error}"))
             }
         }
     }
@@ -89,22 +85,12 @@ fn crc16(data: &[u8]) -> u16 {
     crc
 }
 
-enum Failure {
-    Unavailable(String),
-    Failed(String),
-}
-
 /// Resolve `usb:<bus>:<port>[.<port>...]` to an open libusb handle.
-fn open(identity: &str) -> Result<rusb::DeviceHandle<rusb::GlobalContext>, Failure> {
-    let unavailable = |message: String| Failure::Unavailable(message);
-    let (bus, ports) = match parse_identity(identity) {
-        Some(parsed) => parsed,
-        None => return Err(unavailable(format!("Unsupported device identity {identity}"))),
-    };
-    let devices = match rusb::devices() {
-        Ok(devices) => devices,
-        Err(error) => return Err(unavailable(format!("Cannot enumerate USB devices: {error}"))),
-    };
+fn open(identity: &str) -> Result<rusb::DeviceHandle<rusb::GlobalContext>, String> {
+    let (bus, ports) = parse_identity(identity)
+        .ok_or_else(|| format!("Unsupported device identity {identity}"))?;
+    let devices =
+        rusb::devices().map_err(|error| format!("Cannot enumerate USB devices: {error}"))?;
     for device in devices.iter() {
         let descriptor = match device.device_descriptor() {
             Ok(descriptor) => descriptor,
@@ -121,9 +107,9 @@ fn open(identity: &str) -> Result<rusb::DeviceHandle<rusb::GlobalContext>, Failu
         }
         return device
             .open()
-            .map_err(|error| unavailable(format!("Cannot open {identity}: {error}")));
+            .map_err(|error| format!("Cannot open {identity}: {error}"));
     }
-    Err(unavailable(format!("No Rockchip device matches {identity}")))
+    Err(format!("No Rockchip device matches {identity}"))
 }
 
 fn parse_identity(identity: &str) -> Option<(u8, Vec<u8>)> {

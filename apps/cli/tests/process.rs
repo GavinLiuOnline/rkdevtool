@@ -281,7 +281,10 @@ fn collected_files_are_listed_and_reused_without_usb() {
     assert_eq!(value["data"]["added"]["kind"], "loader");
     assert_eq!(value["data"]["added"]["board"], "rk3399");
     assert_eq!(value["data"]["added"]["size"], 2048);
-    let sha256 = value["data"]["added"]["sha256"].as_str().unwrap().to_owned();
+    let sha256 = value["data"]["added"]["sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(sha256.len(), 64);
     let listed = run(&["--library-dir", root, "lr", "ls", "--json"]);
     assert!(listed.status.success());

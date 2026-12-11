@@ -454,9 +454,7 @@ fn preflight(cli: &Cli) -> Result<Option<DownloadConfig>, NativeError> {
         Command::WriteImage { path, .. } | Command::Upgrade { path, .. } => {
             input_file(&resolve_input(cli, path, &[IMAGE_KIND])?)?
         }
-        Command::FirmwareInfo { path } | Command::ExtractFirmware { path, .. } => {
-            input_file(path)?
-        }
+        Command::FirmwareInfo { path } | Command::ExtractFirmware { path, .. } => input_file(path)?,
         Command::DownloadImage { config, .. } => {
             input_file(config)?;
             let mut parsed: DownloadConfig =
@@ -813,8 +811,7 @@ async fn library_command(
             force,
         } => {
             if cli.dry_run {
-                let (name, destination, replace) =
-                    library.plan_add(kind, path, name.as_deref())?;
+                let (name, destination, replace) = library.plan_add(kind, path, name.as_deref())?;
                 return Ok(json!({
                     "dry_run": true,
                     "kind": kind,
@@ -856,11 +853,9 @@ async fn library_command(
         }
         LibraryCommand::Rm { name } => {
             if cli.dry_run {
-                let entry = library
-                    .lookup(&[kind], name)?
-                    .ok_or_else(|| {
-                        NativeError::new("not_found", format!("{kind} {name} is not collected"))
-                    })?;
+                let entry = library.lookup(&[kind], name)?.ok_or_else(|| {
+                    NativeError::new("not_found", format!("{kind} {name} is not collected"))
+                })?;
                 return Ok(json!({"dry_run": true, "remove": entry}));
             }
             let entry = library.remove(kind, name).await?;
@@ -898,7 +893,10 @@ async fn backup(
     if target.is_dir() {
         return Err(NativeError::invalid("Backup destination is a directory"));
     }
-    if let Some(parent) = target.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+    if let Some(parent) = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
         fs::create_dir_all(parent).map_err(|error| {
             NativeError::new(
                 "io",
@@ -1206,7 +1204,14 @@ mod tests {
         let image = directory.path().join("p710.img");
         fs::write(&image, [4u8; 2048]).unwrap();
         let stored_image = library
-            .add(IMAGE_KIND, &image, None, Some("rk3399"), Some("25.8"), false)
+            .add(
+                IMAGE_KIND,
+                &image,
+                None,
+                Some("rk3399"),
+                Some("25.8"),
+                false,
+            )
             .await
             .unwrap();
         let root = directory.path().to_str().unwrap();
@@ -1238,9 +1243,16 @@ mod tests {
             serde_json::to_value(request(&write, "board".into(), None).unwrap()).unwrap()["path"],
             json!(stored_image.path),
         );
-        let missing =
-            Cli::try_parse_from(["rkdevtool-cli", "--library-dir", root, "wl", "absent.img", "--partition", "boot"])
-                .unwrap();
+        let missing = Cli::try_parse_from([
+            "rkdevtool-cli",
+            "--library-dir",
+            root,
+            "wl",
+            "absent.img",
+            "--partition",
+            "boot",
+        ])
+        .unwrap();
         assert!(preflight(&missing).is_err());
     }
 
@@ -1252,7 +1264,10 @@ mod tests {
         assert_eq!(chip_name(&json!({"chip": [51, 51, 57, 57, 0, 0]})), "3399");
         assert_eq!(chip_name(&json!({"chip": [1, 2, 255]})), "0102ff");
         assert_eq!(chip_name(&json!({})), "device");
-        assert_eq!(chip_name(&json!({"chip": [b'/' as u64, b'*' as u64]})), "device");
+        assert_eq!(
+            chip_name(&json!({"chip": [b'/' as u64, b'*' as u64]})),
+            "device"
+        );
     }
 
     #[test]
